@@ -27,10 +27,14 @@ jobs:
       - name: Build release binary
         run: cargo build --release -p larp
 
-      - name: Upload larp.exe
+      # larp.exe and the replacement shaders the build compiled for it
+      # (bin\shader-replace in the package).
+      - name: Upload larp.exe and shader-replace
         uses: actions/upload-artifact@v4
         with:
           name: larp-${{ github.sha }}
-          path: target/release/larp.exe
+          path: |
+            target/release/larp.exe
+            target/shader-replace/
           retention-days: 30
           if-no-files-found: error
