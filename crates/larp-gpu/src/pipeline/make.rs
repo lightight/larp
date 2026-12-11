@@ -978,6 +978,20 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     }
     if p.made.get().is_none() {
         start(p, REQUESTED);
+        if compiles_beside_play(
+            p.lasting(),
+            p.base.is_some(),
+            p.warmed.load(Ordering::Relaxed),
+            PHASES_DONE.load(Ordering::Relaxed) && !holding_input(),
+        ) {
+            // Asked for ahead of the queued ([`start`]): the workers make it
+            // while the title plays on, its draws dropped until then.
+            wait_budgeted(p, frame, IN_PLAY_WAIT);
+            if p.made.get().is_none() {
+                note_skipped_in_play();
+            }
+            return p.made.get()?.as_ref();
+        }
         match budgeted_wait(
             p.lasting(),
             p.base.is_some(),
@@ -1013,6 +1027,45 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         }
     }
     p.made.get()?.as_ref()
+}
+
+/// Whether a draw in play whose graphics pipeline is not made is drawn
+/// without it while the workers make it, in place of the title's thread
+/// standing until it is made ([`wait_for`]).
+///
+/// Only a pipeline the driver must compile anew: one the warmup made and
+/// released ([`Pending::warmed`]) has its blob on disk and is made again
+/// from it in milliseconds, and keeps the wait. Not one whose loss lasts
+/// ([`Pending::lasting`]: compute, the decoration bake), nor a quad mask
+/// variant (drawn with its base pipeline meanwhile, [`budgeted_wait`]),
+/// nor before the world plays (`in_play`: the menu's hold and the render
+/// phases' build, where every pipeline is waited for).
+///
+/// A compile takes the driver up to seconds (90% of graphics pipelines
+/// under 0.45 s, some over 2 s), and the title's frame stood for all of it:
+/// one run on an 8 GB card held a frame of the world 8.4 s for one new
+/// mesh pipeline when the player went somewhere they had not been. Dropped,
+/// the draw is missing for the frames its compile takes, as a model that
+/// has not streamed in yet is.
+fn compiles_beside_play(lasting: bool, is_quad_variant: bool, warmed: bool, in_play: bool) -> bool {
+    in_play && !lasting && !is_quad_variant && !warmed
+}
+
+/// What a frame's draws together wait for pipelines the workers make beside
+/// play ([`compiles_beside_play`]) before they are dropped: one finishing
+/// just then is drawn, and a frame is never held for a compile.
+const IN_PLAY_WAIT: Duration = Duration::from_millis(2);
+
+/// Draws dropped while their pipeline was made beside play.
+static SKIPPED_IN_PLAY: AtomicU64 = AtomicU64::new(0);
+
+fn note_skipped_in_play() {
+    if SKIPPED_IN_PLAY.fetch_add(1, Ordering::Relaxed) == 0 {
+        tracing::info!(
+            "pipelines: in play, a draw whose pipeline must be compiled anew is drawn without it until the \
+             workers have made it, in place of holding the frame"
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3457,6 +3510,20 @@ mod tests {
             seen.push(paused);
         }
         assert_eq!(seen, [false, true, true, true, false, false, false, true]);
+    }
+
+    #[test]
+    fn only_new_graphics_pipelines_in_play_are_made_beside_the_title() {
+        // A graphics pipeline the driver must compile anew, in play: not waited for.
+        assert!(compiles_beside_play(false, false, false, true));
+        // Before the world plays (the hold, the render phases): every one is waited for.
+        assert!(!compiles_beside_play(false, false, false, false));
+        // One made again from its blob on disk is waited for: milliseconds.
+        assert!(!compiles_beside_play(false, false, true, true));
+        // One whose loss lasts (compute, the bake) is waited for.
+        assert!(!compiles_beside_play(true, false, false, true));
+        // A quad mask variant keeps its own path (its base pipeline meanwhile).
+        assert!(!compiles_beside_play(false, true, false, true));
     }
 
     #[test]
