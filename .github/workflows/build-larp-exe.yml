@@ -1,0 +1,36 @@
+name: Build larp.exe (fork)
+
+# Builds larp.exe from this branch on GitHub's Windows machines and keeps it
+# as a downloadable artifact. Same toolchain and build command as ci.yml.
+on:
+  push:
+    branches: ['fix/**']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test the pipeline makers
+        run: cargo test -p larp-gpu --lib pipeline::make
+
+      - name: Build release binary
+        run: cargo build --release -p larp
+
+      - name: Upload larp.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: larp-${{ github.sha }}
+          path: target/release/larp.exe
+          retention-days: 30
+          if-no-files-found: error
